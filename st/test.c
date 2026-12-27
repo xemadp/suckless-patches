@@ -20,6 +20,8 @@ main(void)
 	Line v;
 	int i;
 
+	assert(isarabic(0x67e) && isarabic(0xfb58) && isarabic(0xfe90));
+	assert(!isarabic(0x5d0) && !isarabic(0x41));
 	bidiresize(2);
 	v = bidiline(cells, 1, LEN(cells));
 	assert(v != cells && cells[2].u == 0x67e);

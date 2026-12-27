@@ -28,6 +28,23 @@ printf '%s\n' 'سلام دنیا' 'العربية 123' 'English فارسی 42' '
 
 Check letter joining, digit order and copying a word back into the shell.
 
+## Persian and Arabic font
+
+After applying the patch, run `make config.h` if you have no local config.
+In `config.h`, change the existing setting or add it if upgrading from
+an older config. Rebuild with `make`.
+
+```c
+static char *arabicfont = "Vazirmatn";
+```
+
+Use a Fontconfig family name. Check the match with `fc-match Vazirmatn`.
+The default `NULL` keeps st's regular font selection. A configured face
+takes priority for Arabic letters, digits, punctuation and presentation
+forms. Missing glyphs use st's normal lookup. One face serves all styles
+and follows the main font's pixel size and zoom. Cell dimensions stay fixed,
+so proportional fonts can leave gaps or overlap.
+
 ## Limits
 
 Each screen row uses a left-to-right base direction. Rows with double-width

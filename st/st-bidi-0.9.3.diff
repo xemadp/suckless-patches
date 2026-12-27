@@ -42,9 +42,20 @@
  #MANPREFIX = ${PREFIX}/man
  
  # compiler and linker
+--- st-0.9.3/config.def.h	2025-08-09 16:30:58.350298234 +0330
++++ build/config.def.h	2026-12-27 08:07:32.995686115 +0330
+@@ -6,6 +6,8 @@
+  * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
+  */
+ static char *font = "Liberation Mono:pixelsize=12:antialias=true:autohint=true";
++/* Optional Persian and Arabic font family, e.g. "Vazirmatn". */
++static char *arabicfont = NULL;
+ static int borderpx = 2;
+ 
+ /*
 --- st-0.9.3/bidi.h	1970-01-01 03:30:00.000000000 +0330
 +++ build/bidi.h	1970-01-01 03:30:00.000000000 +0330
-@@ -0,0 +1,108 @@
+@@ -0,0 +1,117 @@
 +/* See LICENSE for license details. */
 +#include <fribidi.h>
 +
@@ -153,8 +164,17 @@
 +	*row = (BidiRow){0};
 +	return line;
 +}
++
++/* Include the presentation forms produced by FriBidi. */
++static int
++isarabic(Rune u)
++{
++	return BETWEEN(u, 0x0600, 0x06ff) || BETWEEN(u, 0x0750, 0x077f)
++	    || BETWEEN(u, 0x0870, 0x08ff) || BETWEEN(u, 0xfb50, 0xfdff)
++	    || BETWEEN(u, 0xfe70, 0xfefc);
++}
 --- st-0.9.3/x.c	2025-08-09 16:30:58.350298234 +0330
-+++ build/x.c	2026-12-27 08:03:45.046079060 +0330
++++ build/x.c	2026-12-27 08:07:32.996330957 +0330
 @@ -19,6 +19,7 @@
  #include "arg.h"
  #include "st.h"
@@ -163,7 +183,15 @@
  
  /* types used in config.h */
  typedef struct {
-@@ -356,7 +357,7 @@
+@@ -217,6 +218,7 @@
+ 
+ /* Globals */
+ static DC dc;
++static XftFont *arabic;
+ static XWindow xw;
+ static XSelection xsel;
+ static TermWindow win;
+@@ -356,7 +358,7 @@
  			break;
  		}
  	}
@@ -172,7 +200,7 @@
  	if (done)
  		setsel(getsel(), e->xbutton.time);
  }
-@@ -499,7 +500,7 @@
+@@ -499,7 +501,7 @@
  		xsel.tclick2 = xsel.tclick1;
  		xsel.tclick1 = now;
  
@@ -181,7 +209,7 @@
  	}
  }
  
-@@ -757,6 +758,7 @@
+@@ -757,6 +759,7 @@
  	xclear(0, 0, win.w, win.h);
  
  	/* resize to new width */
@@ -189,7 +217,30 @@
  	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
  }
  
-@@ -1188,6 +1190,7 @@
+@@ -1028,6 +1031,11 @@
+ 			defaultfontsize = fontval;
+ 	}
+ 
++	if (arabicfont)
++		arabic = XftFontOpen(xw.dpy, xw.scr,
++				XFT_FAMILY, XftTypeString, arabicfont,
++				XFT_PIXEL_SIZE, XftTypeDouble, usedfontsize, NULL);
++
+ 	/* Setting character width and height. */
+ 	win.cw = ceilf(dc.font.width * cwscale);
+ 	win.ch = ceilf(dc.font.height * chscale);
+@@ -1066,6 +1074,10 @@
+ 	while (frclen > 0)
+ 		XftFontClose(xw.dpy, frc[--frclen].font);
+ 
++	if (arabic) {
++		XftFontClose(xw.dpy, arabic);
++		arabic = NULL;
++	}
+ 	xunloadfont(&dc.font);
+ 	xunloadfont(&dc.bfont);
+ 	xunloadfont(&dc.ifont);
+@@ -1188,6 +1200,7 @@
  	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.w, win.h);
  
  	/* font spec buffer */
@@ -197,7 +248,31 @@
  	xw.specbuf = xmalloc(cols * sizeof(GlyphFontSpec));
  
  	/* Xft rendering context */
-@@ -1523,11 +1526,18 @@
+@@ -1248,6 +1261,7 @@
+ 	float winx = borderpx + x * win.cw, winy = borderpx + y * win.ch, xp, yp;
+ 	ushort mode, prevmode = USHRT_MAX;
+ 	Font *font = &dc.font;
++	XftFont *face;
+ 	int frcflags = FRC_NORMAL;
+ 	float runewidth = win.cw;
+ 	Rune rune;
+@@ -1286,10 +1300,12 @@
+ 			yp = winy + font->ascent;
+ 		}
+ 
+-		/* Lookup character index with default font. */
+-		glyphidx = XftCharIndex(xw.dpy, font->match, rune);
++		face = font->match;
++		if (arabic && isarabic(rune) && XftCharExists(xw.dpy, arabic, rune))
++			face = arabic;
++		glyphidx = XftCharIndex(xw.dpy, face, rune);
+ 		if (glyphidx) {
+-			specs[numspecs].font = font->match;
++			specs[numspecs].font = face;
+ 			specs[numspecs].glyph = glyphidx;
+ 			specs[numspecs].x = (short)xp;
+ 			specs[numspecs].y = (short)yp;
+@@ -1523,11 +1539,18 @@
  xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
  {
  	Color drawcol;
@@ -217,7 +292,7 @@
  
  	if (IS_SET(MODE_HIDE))
  		return;
-@@ -1540,7 +1550,7 @@
+@@ -1540,7 +1563,7 @@
  	if (IS_SET(MODE_REVERSE)) {
  		g.mode |= ATTR_REVERSE;
  		g.bg = defaultfg;
@@ -226,7 +301,7 @@
  			drawcol = dc.col[defaultcs];
  			g.fg = defaultrcs;
  		} else {
-@@ -1548,7 +1558,7 @@
+@@ -1548,7 +1571,7 @@
  			g.fg = defaultcs;
  		}
  	} else {
@@ -235,7 +310,7 @@
  			g.fg = defaultfg;
  			g.bg = defaultrcs;
  		} else {
-@@ -1661,13 +1671,14 @@
+@@ -1661,13 +1684,14 @@
  	Glyph base, new;
  	XftGlyphFontSpec *specs = xw.specbuf;
  
@@ -251,7 +326,7 @@
  			new.mode ^= ATTR_REVERSE;
  		if (i > 0 && ATTRCMP(base, new)) {
  			xdrawglyphfontspecs(specs, base, i, ox, y1);
-@@ -1701,7 +1712,7 @@
+@@ -1701,7 +1725,7 @@
  	if (xw.ime.xic == NULL)
  		return;
  
