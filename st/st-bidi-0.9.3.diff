@@ -1,0 +1,262 @@
+--- st-0.9.3/Makefile	2025-08-09 16:30:58.350298234 +0330
++++ build/Makefile	2026-12-27 08:03:45.041182654 +0330
+@@ -16,7 +16,7 @@
+ 	$(CC) $(STCFLAGS) -c $<
+ 
+ st.o: config.h st.h win.h
+-x.o: arg.h config.h st.h win.h
++x.o: bidi.h arg.h config.h st.h win.h
+ 
+ $(OBJ): config.h config.mk
+ 
+@@ -29,7 +29,7 @@
+ dist: clean
+ 	mkdir -p st-$(VERSION)
+ 	cp -R FAQ LEGACY TODO LICENSE Makefile README config.mk\
+-		config.def.h st.info st.1 arg.h st.h win.h $(SRC)\
++		config.def.h st.info st.1 arg.h bidi.h st.h win.h $(SRC)\
+ 		st-$(VERSION)
+ 	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
+ 	rm -rf st-$(VERSION)
+--- st-0.9.3/config.mk	2025-08-09 16:30:58.350298234 +0330
++++ build/config.mk	2026-12-27 08:03:45.038838946 +0330
+@@ -15,10 +15,10 @@
+ # includes and libs
+ INCS = -I$(X11INC) \
+        `$(PKG_CONFIG) --cflags fontconfig` \
+-       `$(PKG_CONFIG) --cflags freetype2`
++       `$(PKG_CONFIG) --cflags freetype2 fribidi`
+ LIBS = -L$(X11LIB) -lm -lrt -lX11 -lutil -lXft \
+        `$(PKG_CONFIG) --libs fontconfig` \
+-       `$(PKG_CONFIG) --libs freetype2`
++       `$(PKG_CONFIG) --libs freetype2 fribidi`
+ 
+ # flags
+ STCPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600
+@@ -29,7 +29,7 @@
+ #CPPFLAGS = -DVERSION=\"$(VERSION)\" -D_XOPEN_SOURCE=600 -D_BSD_SOURCE
+ #LIBS = -L$(X11LIB) -lm -lX11 -lutil -lXft \
+ #       `$(PKG_CONFIG) --libs fontconfig` \
+-#       `$(PKG_CONFIG) --libs freetype2`
++#       `$(PKG_CONFIG) --libs freetype2 fribidi`
+ #MANPREFIX = ${PREFIX}/man
+ 
+ # compiler and linker
+--- st-0.9.3/bidi.h	1970-01-01 03:30:00.000000000 +0330
++++ build/bidi.h	1970-01-01 03:30:00.000000000 +0330
+@@ -0,0 +1,108 @@
++/* See LICENSE for license details. */
++#include <fribidi.h>
++
++/* Keep the last displayed RTL rows for cursor repaint and hit testing. */
++typedef struct {
++	Line visual;
++	int width;
++	FriBidiStrIndex *logical;
++} BidiRow;
++
++static BidiRow *bidi;
++static int bidirows;
++
++static void
++bidiresize(int rows)
++{
++	int i;
++
++	for (i = 0; i < bidirows; i++) {
++		free(bidi[i].visual);
++		free(bidi[i].logical);
++	}
++	bidi = xrealloc(bidi, rows * sizeof(*bidi));
++	memset(bidi, 0, rows * sizeof(*bidi));
++	bidirows = rows;
++}
++
++static int
++logicalcol(int x, int y)
++{
++	return bidi[y].logical ? bidi[y].logical[x] : x;
++}
++
++static int
++visualcol(int x, int y)
++{
++	int i;
++
++	if (!bidi[y].logical)
++		return x;
++	for (i = 0; i < bidi[y].width; i++)
++		if (bidi[y].logical[i] == x)
++			return i;
++	return x;
++}
++
++static Line
++bidiline(Line line, int y, int len)
++{
++	static FriBidiChar *text;
++	static FriBidiCharType *types;
++	static FriBidiBracketType *brackets;
++	static FriBidiLevel *levels;
++	static FriBidiArabicProp *props;
++	static int capacity;
++	FriBidiParType dir = FRIBIDI_PAR_LTR;
++	BidiRow *row = &bidi[y];
++	int i, rtl = 0;
++
++	for (i = 0; i < len; i++) {
++		if (line[i].mode & (ATTR_WIDE | ATTR_WDUMMY))
++			goto plain;
++		if (!rtl && line[i].u >= 0x590)
++			rtl = FRIBIDI_IS_RTL(fribidi_get_bidi_type(line[i].u));
++	}
++	if (!rtl)
++		goto plain;
++
++	if (len > capacity) {
++		text = xrealloc(text, len * sizeof(*text));
++		types = xrealloc(types, len * sizeof(*types));
++		brackets = xrealloc(brackets, len * sizeof(*brackets));
++		levels = xrealloc(levels, len * sizeof(*levels));
++		props = xrealloc(props, len * sizeof(*props));
++		capacity = len;
++	}
++	if (row->width != len) {
++		row->width = len;
++		row->visual = xrealloc(row->visual, len * sizeof(Glyph));
++		row->logical = xrealloc(row->logical, len * sizeof(*row->logical));
++	}
++	for (i = 0; i < len; i++) {
++		text[i] = line[i].u;
++		row->logical[i] = i;
++	}
++	fribidi_get_bidi_types(text, len, types);
++	fribidi_get_bracket_types(text, len, types, brackets);
++	if (!fribidi_get_par_embedding_levels_ex(types, brackets, len, &dir, levels))
++		goto plain;
++	fribidi_get_joining_types(text, len, props);
++	fribidi_join_arabic(types, len, levels, props);
++	/* Presentation forms preserve one glyph per cell. Skip ligatures. */
++	fribidi_shape(FRIBIDI_FLAG_SHAPE_MIRRORING | FRIBIDI_FLAG_SHAPE_ARAB_PRES,
++			levels, len, props, text);
++	if (!fribidi_reorder_line(0, types, len, 0, dir, levels, text, row->logical))
++		goto plain;
++	for (i = 0; i < len; i++) {
++		row->visual[i] = line[row->logical[i]];
++		row->visual[i].u = text[i];
++	}
++	return row->visual;
++
++plain:
++	free(row->visual);
++	free(row->logical);
++	*row = (BidiRow){0};
++	return line;
++}
+--- st-0.9.3/x.c	2025-08-09 16:30:58.350298234 +0330
++++ build/x.c	2026-12-27 08:03:45.046079060 +0330
+@@ -19,6 +19,7 @@
+ #include "arg.h"
+ #include "st.h"
+ #include "win.h"
++#include "bidi.h"
+ 
+ /* types used in config.h */
+ typedef struct {
+@@ -356,7 +357,7 @@
+ 			break;
+ 		}
+ 	}
+-	selextend(evcol(e), evrow(e), seltype, done);
++	selextend(logicalcol(evcol(e), evrow(e)), evrow(e), seltype, done);
+ 	if (done)
+ 		setsel(getsel(), e->xbutton.time);
+ }
+@@ -499,7 +500,7 @@
+ 		xsel.tclick2 = xsel.tclick1;
+ 		xsel.tclick1 = now;
+ 
+-		selstart(evcol(e), evrow(e), snap);
++		selstart(logicalcol(evcol(e), evrow(e)), evrow(e), snap);
+ 	}
+ }
+ 
+@@ -757,6 +758,7 @@
+ 	xclear(0, 0, win.w, win.h);
+ 
+ 	/* resize to new width */
++	bidiresize(row);
+ 	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
+ }
+ 
+@@ -1188,6 +1190,7 @@
+ 	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.w, win.h);
+ 
+ 	/* font spec buffer */
++	bidiresize(rows);
+ 	xw.specbuf = xmalloc(cols * sizeof(GlyphFontSpec));
+ 
+ 	/* Xft rendering context */
+@@ -1523,11 +1526,18 @@
+ xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
+ {
+ 	Color drawcol;
++	int logical = cx;
++
++	cx = visualcol(cx, cy);
++	if (bidi[cy].visual)
++		g = bidi[cy].visual[cx];
++	if (bidi[oy].visual)
++		og = bidi[oy].visual[visualcol(ox, oy)];
+ 
+ 	/* remove the old cursor */
+ 	if (selected(ox, oy))
+ 		og.mode ^= ATTR_REVERSE;
+-	xdrawglyph(og, ox, oy);
++	xdrawglyph(og, visualcol(ox, oy), oy);
+ 
+ 	if (IS_SET(MODE_HIDE))
+ 		return;
+@@ -1540,7 +1550,7 @@
+ 	if (IS_SET(MODE_REVERSE)) {
+ 		g.mode |= ATTR_REVERSE;
+ 		g.bg = defaultfg;
+-		if (selected(cx, cy)) {
++		if (selected(logical, cy)) {
+ 			drawcol = dc.col[defaultcs];
+ 			g.fg = defaultrcs;
+ 		} else {
+@@ -1548,7 +1558,7 @@
+ 			g.fg = defaultcs;
+ 		}
+ 	} else {
+-		if (selected(cx, cy)) {
++		if (selected(logical, cy)) {
+ 			g.fg = defaultfg;
+ 			g.bg = defaultrcs;
+ 		} else {
+@@ -1661,13 +1671,14 @@
+ 	Glyph base, new;
+ 	XftGlyphFontSpec *specs = xw.specbuf;
+ 
++	line = bidiline(line, y1, x2);
+ 	numspecs = xmakeglyphfontspecs(specs, &line[x1], x2 - x1, x1, y1);
+ 	i = ox = 0;
+ 	for (x = x1; x < x2 && i < numspecs; x++) {
+ 		new = line[x];
+ 		if (new.mode == ATTR_WDUMMY)
+ 			continue;
+-		if (selected(x, y1))
++		if (selected(logicalcol(x, y1), y1))
+ 			new.mode ^= ATTR_REVERSE;
+ 		if (i > 0 && ATTRCMP(base, new)) {
+ 			xdrawglyphfontspecs(specs, base, i, ox, y1);
+@@ -1701,7 +1712,7 @@
+ 	if (xw.ime.xic == NULL)
+ 		return;
+ 
+-	xw.ime.spot.x = borderpx + x * win.cw;
++	xw.ime.spot.x = borderpx + visualcol(x, y) * win.cw;
+ 	xw.ime.spot.y = borderpx + (y + 1) * win.ch;
+ 
+ 	XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
