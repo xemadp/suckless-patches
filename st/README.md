@@ -42,8 +42,9 @@ Use a Fontconfig family name. Check the match with `fc-match Vazirmatn`.
 The default `NULL` keeps st's regular font selection. A configured face
 takes priority for Arabic letters, digits, punctuation and presentation
 forms. Missing glyphs use st's normal lookup. One face serves all styles
-and follows the main font's pixel size and zoom. Cell dimensions stay fixed,
-so proportional fonts can leave gaps or overlap.
+and follows the main font's pixel size and zoom. Arabic words keep their original cell span.
+Letters use font advances within that span. Short words may have extra
+space around them and wide glyphs can overlap.
 
 ## Limits
 

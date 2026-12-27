@@ -1,5 +1,5 @@
 --- st-0.9.3/Makefile	2025-08-09 16:30:58.350298234 +0330
-+++ build/Makefile	2026-12-27 08:03:45.041182654 +0330
++++ build/Makefile	2026-12-27 08:15:16.482436300 +0330
 @@ -16,7 +16,7 @@
  	$(CC) $(STCFLAGS) -c $<
  
@@ -19,7 +19,7 @@
  	tar -cf - st-$(VERSION) | gzip > st-$(VERSION).tar.gz
  	rm -rf st-$(VERSION)
 --- st-0.9.3/config.mk	2025-08-09 16:30:58.350298234 +0330
-+++ build/config.mk	2026-12-27 08:03:45.038838946 +0330
++++ build/config.mk	2026-12-27 08:15:16.481961543 +0330
 @@ -15,10 +15,10 @@
  # includes and libs
  INCS = -I$(X11INC) \
@@ -43,7 +43,7 @@
  
  # compiler and linker
 --- st-0.9.3/config.def.h	2025-08-09 16:30:58.350298234 +0330
-+++ build/config.def.h	2026-12-27 08:07:32.995686115 +0330
++++ build/config.def.h	2026-12-27 08:15:16.482031085 +0330
 @@ -6,6 +6,8 @@
   * font: see http://freedesktop.org/software/fontconfig/fontconfig-user.html
   */
@@ -55,13 +55,14 @@
  /*
 --- st-0.9.3/bidi.h	1970-01-01 03:30:00.000000000 +0330
 +++ build/bidi.h	1970-01-01 03:30:00.000000000 +0330
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,122 @@
 +/* See LICENSE for license details. */
 +#include <fribidi.h>
 +
 +/* Keep the last displayed RTL rows for cursor repaint and hit testing. */
 +typedef struct {
 +	Line visual;
++	int *edge, *origin;
 +	int width;
 +	FriBidiStrIndex *logical;
 +} BidiRow;
@@ -75,6 +76,7 @@
 +	int i;
 +
 +	for (i = 0; i < bidirows; i++) {
++		free(bidi[i].edge);
 +		free(bidi[i].visual);
 +		free(bidi[i].logical);
 +	}
@@ -134,6 +136,8 @@
 +	}
 +	if (row->width != len) {
 +		row->width = len;
++		row->edge = xrealloc(row->edge, (2 * len + 1) * sizeof(int));
++		row->origin = row->edge + len + 1;
 +		row->visual = xrealloc(row->visual, len * sizeof(Glyph));
 +		row->logical = xrealloc(row->logical, len * sizeof(*row->logical));
 +	}
@@ -159,6 +163,7 @@
 +	return row->visual;
 +
 +plain:
++	free(row->edge);
 +	free(row->visual);
 +	free(row->logical);
 +	*row = (BidiRow){0};
@@ -174,7 +179,7 @@
 +	    || BETWEEN(u, 0xfe70, 0xfefc);
 +}
 --- st-0.9.3/x.c	2025-08-09 16:30:58.350298234 +0330
-+++ build/x.c	2026-12-27 08:07:32.996330957 +0330
++++ build/x.c	2026-12-27 08:16:01.717657843 +0330
 @@ -19,6 +19,7 @@
  #include "arg.h"
  #include "st.h"
@@ -191,25 +196,52 @@
  static XWindow xw;
  static XSelection xsel;
  static TermWindow win;
-@@ -356,7 +358,7 @@
+@@ -344,6 +346,26 @@
+ 	return y / win.ch;
+ }
+ 
++static int
++cellx(int x, int y)
++{
++	return bidi[y].edge ? bidi[y].edge[x] : borderpx + x * win.cw;
++}
++
++static int
++selcol(XEvent *e)
++{
++	int y = evrow(e), x = evcol(e);
++
++	if (bidi[y].edge) {
++		while (x > 0 && e->xbutton.x < cellx(x, y))
++			x--;
++		while (x + 1 < bidi[y].width && e->xbutton.x >= cellx(x + 1, y))
++			x++;
++	}
++	return logicalcol(x, y);
++}
++
+ void
+ mousesel(XEvent *e, int done)
+ {
+@@ -356,7 +378,7 @@
  			break;
  		}
  	}
 -	selextend(evcol(e), evrow(e), seltype, done);
-+	selextend(logicalcol(evcol(e), evrow(e)), evrow(e), seltype, done);
++	selextend(selcol(e), evrow(e), seltype, done);
  	if (done)
  		setsel(getsel(), e->xbutton.time);
  }
-@@ -499,7 +501,7 @@
+@@ -499,7 +521,7 @@
  		xsel.tclick2 = xsel.tclick1;
  		xsel.tclick1 = now;
  
 -		selstart(evcol(e), evrow(e), snap);
-+		selstart(logicalcol(evcol(e), evrow(e)), evrow(e), snap);
++		selstart(selcol(e), evrow(e), snap);
  	}
  }
  
-@@ -757,6 +759,7 @@
+@@ -757,6 +779,7 @@
  	xclear(0, 0, win.w, win.h);
  
  	/* resize to new width */
@@ -217,7 +249,7 @@
  	xw.specbuf = xrealloc(xw.specbuf, col * sizeof(GlyphFontSpec));
  }
  
-@@ -1028,6 +1031,11 @@
+@@ -1028,6 +1051,11 @@
  			defaultfontsize = fontval;
  	}
  
@@ -229,7 +261,7 @@
  	/* Setting character width and height. */
  	win.cw = ceilf(dc.font.width * cwscale);
  	win.ch = ceilf(dc.font.height * chscale);
-@@ -1066,6 +1074,10 @@
+@@ -1066,6 +1094,10 @@
  	while (frclen > 0)
  		XftFontClose(xw.dpy, frc[--frclen].font);
  
@@ -240,7 +272,7 @@
  	xunloadfont(&dc.font);
  	xunloadfont(&dc.bfont);
  	xunloadfont(&dc.ifont);
-@@ -1188,6 +1200,7 @@
+@@ -1188,6 +1220,7 @@
  	XFillRectangle(xw.dpy, xw.buf, dc.gc, 0, 0, win.w, win.h);
  
  	/* font spec buffer */
@@ -248,7 +280,7 @@
  	xw.specbuf = xmalloc(cols * sizeof(GlyphFontSpec));
  
  	/* Xft rendering context */
-@@ -1248,6 +1261,7 @@
+@@ -1248,6 +1281,7 @@
  	float winx = borderpx + x * win.cw, winy = borderpx + y * win.ch, xp, yp;
  	ushort mode, prevmode = USHRT_MAX;
  	Font *font = &dc.font;
@@ -256,7 +288,7 @@
  	int frcflags = FRC_NORMAL;
  	float runewidth = win.cw;
  	Rune rune;
-@@ -1286,10 +1300,12 @@
+@@ -1286,10 +1320,12 @@
  			yp = winy + font->ascent;
  		}
  
@@ -272,7 +304,27 @@
  			specs[numspecs].glyph = glyphidx;
  			specs[numspecs].x = (short)xp;
  			specs[numspecs].y = (short)yp;
-@@ -1523,11 +1539,18 @@
+@@ -1378,8 +1414,8 @@
+ xdrawglyphfontspecs(const XftGlyphFontSpec *specs, Glyph base, int len, int x, int y)
+ {
+ 	int charlen = len * ((base.mode & ATTR_WIDE) ? 2 : 1);
+-	int winx = borderpx + x * win.cw, winy = borderpx + y * win.ch,
+-	    width = charlen * win.cw;
++	int winx = cellx(x, y), winy = borderpx + y * win.ch,
++	    width = cellx(x + charlen, y) - winx;
+ 	Color *fg, *bg, *temp, revfg, revbg, truefg, truebg;
+ 	XRenderColor colfg, colbg;
+ 	XRectangle r;
+@@ -1516,6 +1552,8 @@
+ 	XftGlyphFontSpec spec;
+ 
+ 	numspecs = xmakeglyphfontspecs(&spec, &g, 1, x, y);
++	if (bidi[y].origin)
++		spec.x = bidi[y].origin[x];
+ 	xdrawglyphfontspecs(&spec, g, numspecs, x, y);
+ }
+ 
+@@ -1523,11 +1561,18 @@
  xdrawcursor(int cx, int cy, Glyph g, int ox, int oy, Glyph og)
  {
  	Color drawcol;
@@ -292,7 +344,7 @@
  
  	if (IS_SET(MODE_HIDE))
  		return;
-@@ -1540,7 +1563,7 @@
+@@ -1540,7 +1585,7 @@
  	if (IS_SET(MODE_REVERSE)) {
  		g.mode |= ATTR_REVERSE;
  		g.bg = defaultfg;
@@ -301,7 +353,7 @@
  			drawcol = dc.col[defaultcs];
  			g.fg = defaultrcs;
  		} else {
-@@ -1548,7 +1571,7 @@
+@@ -1548,7 +1593,7 @@
  			g.fg = defaultcs;
  		}
  	} else {
@@ -310,12 +362,103 @@
  			g.fg = defaultfg;
  			g.bg = defaultrcs;
  		} else {
-@@ -1661,13 +1684,14 @@
+@@ -1572,36 +1617,36 @@
+ 		case 3: /* Blinking Underline */
+ 		case 4: /* Steady Underline */
+ 			XftDrawRect(xw.draw, &drawcol,
+-					borderpx + cx * win.cw,
++					cellx(cx, cy),
+ 					borderpx + (cy + 1) * win.ch - \
+ 						cursorthickness,
+-					win.cw, cursorthickness);
++					cellx(cx + 1, cy) - cellx(cx, cy), cursorthickness);
+ 			break;
+ 		case 5: /* Blinking bar */
+ 		case 6: /* Steady bar */
+ 			XftDrawRect(xw.draw, &drawcol,
+-					borderpx + cx * win.cw,
++					cellx(cx, cy),
+ 					borderpx + cy * win.ch,
+ 					cursorthickness, win.ch);
+ 			break;
+ 		}
+ 	} else {
+ 		XftDrawRect(xw.draw, &drawcol,
+-				borderpx + cx * win.cw,
++				cellx(cx, cy),
+ 				borderpx + cy * win.ch,
+-				win.cw - 1, 1);
++				cellx(cx + 1, cy) - cellx(cx, cy) - 1, 1);
+ 		XftDrawRect(xw.draw, &drawcol,
+-				borderpx + cx * win.cw,
++				cellx(cx, cy),
+ 				borderpx + cy * win.ch,
+ 				1, win.ch - 1);
+ 		XftDrawRect(xw.draw, &drawcol,
+-				borderpx + (cx + 1) * win.cw - 1,
++				cellx(cx + 1, cy) - 1,
+ 				borderpx + cy * win.ch,
+ 				1, win.ch - 1);
+ 		XftDrawRect(xw.draw, &drawcol,
+-				borderpx + cx * win.cw,
++				cellx(cx, cy),
+ 				borderpx + (cy + 1) * win.ch - 1,
+-				win.cw, 1);
++				cellx(cx + 1, cy) - cellx(cx, cy), 1);
+ 	}
+ }
+ 
+@@ -1654,6 +1699,42 @@
+ 	return IS_SET(MODE_VISIBLE);
+ }
+ 
++/* Keep word boundaries on the grid, but join letters at font advances. */
++static void
++arabicspacing(XftGlyphFontSpec *specs, int y)
++{
++	BidiRow *r = &bidi[y];
++	XGlyphInfo ext;
++	int i, j, start, span, width, left;
++
++	for (i = 0; i < r->width; i++)
++		r->edge[i] = r->origin[i] = specs[i].x;
++	r->edge[i] = borderpx + i * win.cw;
++
++	for (i = 0; i < r->width; ) {
++		if (!isarabic(r->visual[i].u)) {
++			i++;
++			continue;
++		}
++		start = i;
++		width = 0;
++		while (i < r->width && isarabic(r->visual[i].u)) {
++			XftGlyphExtents(xw.dpy, specs[i].font, &specs[i].glyph, 1, &ext);
++			r->origin[i++] = width;
++			width += MAX(1, ext.xOff);
++		}
++		span = (i - start) * win.cw;
++		left = r->edge[start] + MAX(0, span - width) / 2;
++		for (j = start; j < i; j++) {
++			if (width > span)
++				r->origin[j] = (long long)r->origin[j] * span / width;
++			specs[j].x = r->origin[j] += left;
++			if (j > start)
++				r->edge[j] = specs[j].x;
++		}
++	}
++}
++
+ void
+ xdrawline(Line line, int x1, int y1, int x2)
+ {
+@@ -1661,13 +1742,16 @@
  	Glyph base, new;
  	XftGlyphFontSpec *specs = xw.specbuf;
  
 +	line = bidiline(line, y1, x2);
  	numspecs = xmakeglyphfontspecs(specs, &line[x1], x2 - x1, x1, y1);
++	if (bidi[y1].visual)
++		arabicspacing(specs, y1);
  	i = ox = 0;
  	for (x = x1; x < x2 && i < numspecs; x++) {
  		new = line[x];
@@ -326,12 +469,12 @@
  			new.mode ^= ATTR_REVERSE;
  		if (i > 0 && ATTRCMP(base, new)) {
  			xdrawglyphfontspecs(specs, base, i, ox, y1);
-@@ -1701,7 +1725,7 @@
+@@ -1701,7 +1785,7 @@
  	if (xw.ime.xic == NULL)
  		return;
  
 -	xw.ime.spot.x = borderpx + x * win.cw;
-+	xw.ime.spot.x = borderpx + visualcol(x, y) * win.cw;
++	xw.ime.spot.x = cellx(visualcol(x, y), y);
  	xw.ime.spot.y = borderpx + (y + 1) * win.ch;
  
  	XSetICValues(xw.ime.xic, XNPreeditAttributes, xw.ime.spotlist, NULL);
